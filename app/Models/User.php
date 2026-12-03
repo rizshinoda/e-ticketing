@@ -131,4 +131,8 @@ class User extends Authenticatable implements PasskeyUser
     {
         return $this->hasMany(TicketKpiContribution::class);
     }
+    public function ticketQualityRecords(): HasMany
+    {
+        return $this->hasMany(TicketQualityRecord::class);
+    }
 }

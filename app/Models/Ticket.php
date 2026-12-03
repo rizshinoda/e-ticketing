@@ -315,4 +315,9 @@ class Ticket extends Model
     {
         return $this->hasMany(TicketKpiContribution::class);
     }
+
+    public function qualityRecords(): HasMany
+    {
+        return $this->hasMany(TicketQualityRecord::class);
+    }
 }

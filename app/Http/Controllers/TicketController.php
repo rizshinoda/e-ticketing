@@ -19,7 +19,9 @@ use App\Models\TicketCategory;
 use App\Models\TicketIncident;
 use App\Models\TicketKpiContribution;
 use App\Models\TicketParticipant;
+use App\Models\TicketQualityRecord;
 use App\Models\User;
+use App\Services\TicketRepeatIncidentService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -423,8 +425,11 @@ class TicketController extends Controller
      * Simpan ticket baru.
      */
 
-    public function store(Request $request)
-    {
+
+    public function store(
+        Request $request,
+        TicketRepeatIncidentService $repeatIncidentService
+    ) {
         /*
     |--------------------------------------------------------------------------
     | 1. VALIDASI INPUT
@@ -542,7 +547,7 @@ class TicketController extends Controller
 
         /*
     |--------------------------------------------------------------------------
-    | 2. VALIDASI JUMLAH SITE UNTUK TICKET INDIVIDUAL
+    | 2. VALIDASI JUMLAH SITE UNTUK INDIVIDUAL
     |--------------------------------------------------------------------------
     */
 
@@ -563,10 +568,6 @@ class TicketController extends Controller
     |--------------------------------------------------------------------------
     | 3. VALIDASI PEMBUAT TIKET
     |--------------------------------------------------------------------------
-    |
-    | Pembuat tiket otomatis menjadi PIC awal.
-    | Hanya staf ticketing aktif yang boleh membuat tiket.
-    |
     */
 
         $creator = Auth::user();
@@ -576,12 +577,15 @@ class TicketController extends Controller
             $creator->status !== 'active' ||
             !$creator->is_ticketing_staff
         ) {
-            abort(403, 'Hanya staf ticketing aktif yang dapat membuat tiket.');
+            abort(
+                403,
+                'Hanya staf ticketing aktif yang dapat membuat tiket.'
+            );
         }
 
         /*
     |--------------------------------------------------------------------------
-    | 4. AMBIL CUSTOMER DARI MASTER PELANGGAN
+    | 4. AMBIL CUSTOMER
     |--------------------------------------------------------------------------
     */
 
@@ -670,7 +674,7 @@ class TicketController extends Controller
 
         /*
     |--------------------------------------------------------------------------
-    | 8. BUAT TICKET, PIC AWAL, DAN PESERTA AWAL
+    | 8. BUAT TICKET, PIC AWAL, DAN PARTICIPANT AWAL
     |--------------------------------------------------------------------------
     */
 
@@ -678,15 +682,14 @@ class TicketController extends Controller
             $validated,
             $onlineBillings,
             $pelanggan,
-            $creator
+            $creator,
+            $repeatIncidentService
         ) {
+
             /*
         |--------------------------------------------------------------------------
-        | GENERATE NOMOR TICKET
+        | 8.1 GENERATE NOMOR TICKET
         |--------------------------------------------------------------------------
-        |
-        | Format: DDMMYY.NNN
-        |
         */
 
             $today = now();
@@ -696,6 +699,7 @@ class TicketController extends Controller
             $lastTicket = Ticket::query()
                 ->where('ticket_number', 'like', $datePrefix . '.%')
                 ->orderByDesc('ticket_number')
+                ->lockForUpdate()
                 ->first();
 
             if ($lastTicket) {
@@ -718,7 +722,7 @@ class TicketController extends Controller
 
             /*
         |--------------------------------------------------------------------------
-        | 8.1 CREATE TICKET
+        | 8.2 CREATE TICKET
         |--------------------------------------------------------------------------
         */
 
@@ -734,11 +738,8 @@ class TicketController extends Controller
 
             /*
         |--------------------------------------------------------------------------
-        | 8.2 PIC AWAL
+        | 8.3 PIC AWAL
         |--------------------------------------------------------------------------
-        |
-        | Pembuat tiket otomatis menjadi PIC pertama.
-        |
         */
 
             $ticket->assignments()->create([
@@ -749,11 +750,8 @@ class TicketController extends Controller
 
             /*
         |--------------------------------------------------------------------------
-        | 8.3 PESERTA AWAL
+        | 8.4 PARTICIPANT AWAL
         |--------------------------------------------------------------------------
-        |
-        | PIC awal juga otomatis menjadi peserta.
-        |
         */
 
             $ticket->participants()->create([
@@ -765,13 +763,11 @@ class TicketController extends Controller
 
             /*
         |--------------------------------------------------------------------------
-        | 8.4 CREATE CUSTOMER / SITE
+        | 8.5 CREATE CUSTOMER / SITE
         |--------------------------------------------------------------------------
         */
 
             if ($validated['customer_source'] === 'online_billing') {
-
-                // Customer berasal dari Online Billing.
 
                 foreach ($onlineBillings as $onlineBilling) {
                     $ticket->customers()->create([
@@ -796,15 +792,11 @@ class TicketController extends Controller
                 }
             } else {
 
-                // Customer berasal dari Master Pelanggan.
-
                 foreach ($validated['manual_sites'] as $site) {
                     $ticket->customers()->create([
-                        'pelanggan_id' =>
-                        $pelanggan->id,
+                        'pelanggan_id' => $pelanggan->id,
 
-                        'online_billing_id' =>
-                        null,
+                        'online_billing_id' => null,
 
                         'customer_name' =>
                         $pelanggan->nama_pelanggan,
@@ -823,11 +815,11 @@ class TicketController extends Controller
 
             /*
         |--------------------------------------------------------------------------
-        | 8.5 CREATE INCIDENT PERTAMA
+        | 8.6 CREATE INCIDENT PERTAMA
         |--------------------------------------------------------------------------
         */
 
-            $ticket->incidents()->create([
+            $newIncident = $ticket->incidents()->create([
                 'incident_number' => 1,
 
                 'kendala_id' =>
@@ -846,7 +838,29 @@ class TicketController extends Controller
 
             /*
         |--------------------------------------------------------------------------
-        | 8.6 HISTORY AWAL TICKET
+        | 8.7 DETEKSI REPEAT INCIDENT
+        |--------------------------------------------------------------------------
+        |
+        | Hanya tiket Individual yang dinilai Quality.
+        | GAMAS tetap mendapatkan kredit Productivity.
+        |
+        */
+
+            if ($ticket->ticket_type === 'individual') {
+
+                // Individual hanya memiliki satu site.
+                $site = $ticket->customers()->first();
+
+                $repeatIncidentService->detectOnNewTicket(
+                    $ticket,
+                    $newIncident,
+                    $site
+                );
+            }
+
+            /*
+        |--------------------------------------------------------------------------
+        | 8.8 HISTORY AWAL TICKET
         |--------------------------------------------------------------------------
         */
 
@@ -892,6 +906,7 @@ class TicketController extends Controller
             'Ticket berhasil dibuat.'
         );
     }
+
 
 
     /**
@@ -1598,16 +1613,15 @@ class TicketController extends Controller
             'Ticket berhasil di-resolve.'
         );
     }
-    public function reopen(Request $request, Ticket $ticket)
-    {
-        // Re-Open hanya boleh dilakukan ketika ticket sudah Closed
-        if ($ticket->status !== 'closed') {
-            return back()->withErrors([
-                'reopen' => 'Ticket hanya dapat di-Re-Open ketika status Closed.',
-            ]);
-        }
 
-        // Validasi data Re-Open
+
+
+    public function reopen(
+        Request $request,
+        Ticket $ticket,
+        TicketRepeatIncidentService $repeatIncidentService
+    ) {
+        // Validasi data Re-Open.
         $validated = $request->validate([
             'kendala_id' => [
                 'required',
@@ -1624,25 +1638,164 @@ class TicketController extends Controller
             ],
         ]);
 
-        DB::transaction(function () use ($ticket, $validated) {
+        $reopenedBy = Auth::id();
 
-            // Ambil nomor incident terakhir pada ticket
-            $lastIncidentNumber = $ticket->incidents()
-                ->max('incident_number');
+        if (!$reopenedBy) {
+            abort(403, 'User tidak terautentikasi.');
+        }
 
-            $nextIncidentNumber = ($lastIncidentNumber ?? 0) + 1;
+        $reopenedTicket = DB::transaction(function () use (
+            $ticket,
+            $validated,
+            $reopenedBy,
+            $repeatIncidentService
+        ) {
+            /*
+        |--------------------------------------------------------------------------
+        | 1. LOCK DAN VALIDASI TIKET
+        |--------------------------------------------------------------------------
+        */
 
-            // Buat incident baru
-            $ticket->incidents()->create([
-                'incident_number' => $nextIncidentNumber,
+            $ticket = Ticket::query()
+                ->whereKey($ticket->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($ticket->status !== 'closed') {
+                throw ValidationException::withMessages([
+                    'reopen' => 'Ticket hanya dapat di-Re-Open ketika status Closed.',
+                ]);
+            }
+
+            /*
+        |--------------------------------------------------------------------------
+        | 2. SIMPAN HISTORI PENUTUPAN SEBELUMNYA
+        |--------------------------------------------------------------------------
+        |
+        | Jangan kehilangan waktu penyelesaian sebelumnya
+        | karena akan digunakan untuk menghentikan assignment PIC lama.
+        |
+        */
+
+            $previousResolvedAt = $ticket->resolved_at
+                ?? $ticket->closed_at;
+
+            if (!$previousResolvedAt) {
+                throw ValidationException::withMessages([
+                    'reopen' => 'Waktu penyelesaian sebelumnya tidak ditemukan. Ticket tidak dapat di-Re-Open.',
+                ]);
+            }
+
+            $reopenedAt = now();
+
+            /*
+        |--------------------------------------------------------------------------
+        | 3. AMBIL INCIDENT SEBELUMNYA
+        |--------------------------------------------------------------------------
+        */
+
+            $previousIncident = $ticket->incidents()
+                ->orderByDesc('incident_number')
+                ->lockForUpdate()
+                ->first();
+
+            if (!$previousIncident) {
+                throw ValidationException::withMessages([
+                    'reopen' => 'Incident sebelumnya tidak ditemukan.',
+                ]);
+            }
+
+            /*
+        |--------------------------------------------------------------------------
+        | 4. BUAT INCIDENT BARU
+        |--------------------------------------------------------------------------
+        */
+
+            $lastIncidentNumber = $previousIncident->incident_number;
+
+            $newIncident = $ticket->incidents()->create([
+                'incident_number' => $lastIncidentNumber + 1,
                 'kendala_id' => $validated['kendala_id'],
                 'reported_at' => $validated['reported_at'],
             ]);
 
-            // Ticket kembali ke On Progress
-            //
-            // Data Resolved dan Closed dikosongkan
-            // karena ticket sudah dibuka kembali.
+            /*
+        |--------------------------------------------------------------------------
+        | 5. DETEKSI REPEAT INCIDENT
+        |--------------------------------------------------------------------------
+        |
+        | Hanya berlaku untuk Individual.
+        | Membandingkan site, kategori kendala, dan waktu Closed.
+        |
+        */
+
+            if ($ticket->ticket_type === 'individual') {
+                $repeatIncidentService->detectOnReopen(
+                    $ticket,
+                    $previousIncident,
+                    $newIncident
+                );
+            }
+
+            /*
+        |--------------------------------------------------------------------------
+        | 6. USER RE-OPEN OTOMATIS MENJADI PARTICIPANT
+        |--------------------------------------------------------------------------
+        */
+
+            $alreadyParticipant = $ticket->participants()
+                ->where('user_id', $reopenedBy)
+                ->whereNull('left_at')
+                ->exists();
+
+            if (!$alreadyParticipant) {
+                $ticket->participants()->create([
+                    'user_id' => $reopenedBy,
+                    'added_by' => $reopenedBy,
+                    'joined_at' => $reopenedAt,
+                    'notes' => 'Participant saat melakukan Re-Open.',
+                ]);
+            }
+
+            /*
+        |--------------------------------------------------------------------------
+        | 7. PIC LAMA BERAKHIR, PIC BARU DIBUAT
+        |--------------------------------------------------------------------------
+        |
+        | Khusus Individual.
+        | User yang melakukan Re-Open menjadi PIC baru.
+        |
+        */
+
+            if ($ticket->ticket_type === 'individual') {
+
+                $activeAssignments = $ticket->assignments()
+                    ->whereNull('ended_at')
+                    ->lockForUpdate()
+                    ->get();
+
+                foreach ($activeAssignments as $assignment) {
+                    $assignment->update([
+                        'ended_at' => $previousResolvedAt,
+                        'ended_by' => $reopenedBy,
+                        'handover_note' =>
+                        'Assignment berakhir karena tiket di-Re-Open.',
+                    ]);
+                }
+
+                $ticket->assignments()->create([
+                    'user_id' => $reopenedBy,
+                    'assigned_by' => $reopenedBy,
+                    'assigned_at' => $reopenedAt,
+                ]);
+            }
+
+            /*
+        |--------------------------------------------------------------------------
+        | 8. UBAH STATUS TIKET
+        |--------------------------------------------------------------------------
+        */
+
             $ticket->update([
                 'status' => 'on_progress',
 
@@ -1653,27 +1806,59 @@ class TicketController extends Controller
                 'closed_by' => null,
             ]);
 
-            // Catat aktivitas Re-Open
+            /*
+        |--------------------------------------------------------------------------
+        | 9. CATAT AKTIVITAS RE-OPEN
+        |--------------------------------------------------------------------------
+        */
+
             $ticket->updates()->create([
-                'user_id' => Auth::id(),
-                'message' => 'Ticket di-Re-Open. Alasan: ' . $validated['reason'],
+                'user_id' => $reopenedBy,
+                'message' => 'Ticket di-Re-Open. Alasan: '
+                    . $validated['reason'],
             ]);
+
+            return $ticket;
         });
-        $ticket->load([
+
+        /*
+    |--------------------------------------------------------------------------
+    | 10. LOAD RELASI TIKET
+    |--------------------------------------------------------------------------
+    */
+
+        $reopenedTicket->load([
             'creator',
             'customers',
             'latestIncident.category',
             'latestUpdate.user',
             'stopClocks',
+            'activeParticipants.user',
+            'activeAssignment.user',
         ]);
 
-        event(new TicketReopened($ticket));
+        /*
+    |--------------------------------------------------------------------------
+    | 11. DISPATCH EVENT
+    |--------------------------------------------------------------------------
+    */
+
+        event(new TicketReopened($reopenedTicket));
+
+        /*
+    |--------------------------------------------------------------------------
+    | 12. REDIRECT
+    |--------------------------------------------------------------------------
+    */
 
         return back()->with(
             'success',
             'Ticket berhasil di-Re-Open.'
         );
     }
+
+
+
 
     public function storeRfo(Request $request, Ticket $ticket)
     {
@@ -1753,6 +1938,7 @@ class TicketController extends Controller
 
 
 
+
     public function close(Ticket $ticket)
     {
         $closedTicket = DB::transaction(function () use ($ticket) {
@@ -1784,6 +1970,17 @@ class TicketController extends Controller
             if (!$ticket->rfos()->exists()) {
                 throw ValidationException::withMessages([
                     'close' => 'Ticket tidak dapat di-Close karena belum memiliki RFO.',
+                ]);
+            }
+
+            // Ambil incident terakhir.
+            $latestIncident = $ticket->incidents()
+                ->orderByDesc('incident_number')
+                ->first();
+
+            if (!$latestIncident) {
+                throw ValidationException::withMessages([
+                    'close' => 'Ticket tidak dapat di-Close karena belum memiliki incident.',
                 ]);
             }
 
@@ -1819,6 +2016,40 @@ class TicketController extends Controller
 
             $remainder = $totalCreditUnits % $totalParticipants;
 
+            // Waktu penutupan digunakan bersama untuk semua snapshot.
+            $closedAt = now();
+
+            /*
+         * Proses Close.
+         */
+            $ticket->update([
+                'status' => 'closed',
+                'closed_by' => Auth::id(),
+                'closed_at' => $closedAt,
+            ]);
+
+            /*
+         * Hapus kontribusi Productivity peserta
+         * yang sudah tidak aktif.
+         */
+            TicketKpiContribution::where('ticket_id', $ticket->id)
+                ->whereNotIn('user_id', $participantIds->all())
+                ->delete();
+
+            /*
+         * Ambil snapshot site.
+         * Tiket Individual hanya memiliki satu site.
+         */
+            $site = null;
+
+            if ($ticket->ticket_type === 'individual') {
+                $site = $ticket->customers()->first();
+            }
+
+            /*
+         * Simpan kontribusi Productivity terkini
+         * dan snapshot Quality setiap participant.
+         */
             foreach ($participantIds as $index => $userId) {
 
                 $creditUnits = $baseCredit
@@ -1830,22 +2061,58 @@ class TicketController extends Controller
                     $creditUnits % 1000000
                 );
 
-                TicketKpiContribution::create([
-                    'ticket_id' => $ticket->id,
-                    'user_id' => $userId,
-                    'credit' => $credit,
-                ]);
+                // -----------------------------------------
+                // A. CONTRIBUTION PRODUCTIVITY
+                // -----------------------------------------
+
+                TicketKpiContribution::updateOrCreate(
+                    [
+                        'ticket_id' => $ticket->id,
+                        'user_id' => $userId,
+                    ],
+                    [
+                        'credit' => $credit,
+                    ]
+                );
+
+                // -----------------------------------------
+                // B. SNAPSHOT QUALITY
+                // Hanya untuk tiket Individual.
+                // -----------------------------------------
+
+                if ($ticket->ticket_type === 'individual') {
+
+                    TicketQualityRecord::firstOrCreate(
+                        [
+                            'ticket_id' => $ticket->id,
+                            'incident_id' => $latestIncident->id,
+                            'user_id' => $userId,
+                        ],
+                        [
+                            'credit' => $credit,
+
+                            'snapshot_closed_at' => $closedAt,
+
+                            'snapshot_online_billing_id' =>
+                            $site?->online_billing_id,
+
+                            'snapshot_pelanggan_id' =>
+                            $site?->pelanggan_id,
+
+                            'snapshot_no_jaringan' =>
+                            $site?->no_jaringan,
+
+                            'snapshot_site_name' =>
+                            $site?->site_name,
+
+                            'snapshot_kendala_id' =>
+                            $latestIncident->kendala_id,
+                        ]
+                    );
+                }
             }
 
-            $closedAt = now();
-
-            // Proses Close asli tetap dipertahankan.
-            $ticket->update([
-                'status' => 'closed',
-                'closed_by' => Auth::id(),
-                'closed_at' => $closedAt,
-            ]);
-
+            // Catat aktivitas Close.
             $ticket->updates()->create([
                 'user_id' => Auth::id(),
                 'message' => 'Ticket berhasil di-Close.',
@@ -1862,6 +2129,7 @@ class TicketController extends Controller
             'Ticket berhasil di-Close.'
         );
     }
+
 
 
     public function addGamasSite(Request $request, Ticket $ticket)
