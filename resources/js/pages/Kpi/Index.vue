@@ -26,6 +26,8 @@ interface Props {
         total_records: number;
         repeat_records: number;
         pending_credit: number;
+        pending_records: number; // Tambahkan ini
+
         is_available: boolean;
         is_period_matured: boolean;
         detected_repeat_credit: number;

@@ -14,176 +14,258 @@ class KpiQualityService
      * Menghitung Quality individu berdasarkan Repeat Incident.
      *
      * Hanya snapshot dari tiket Individual yang dihitung.
-     * Repeat Incident ditampilkan segera setelah terdeteksi,
-     * sedangkan skor hanya menggunakan snapshot yang sudah
-     * melewati masa observasi 24 jam.
+     * Repeat yang terdeteksi ditampilkan langsung, sedangkan
+     * skor hanya menggunakan snapshot yang telah melewati observasi 24 jam.
      */
-    public function calculate(
-        User $user,
-        int $year,
-        int $month
-    ): array {
-        /*
-        |--------------------------------------------------------------------------
-        | 1. PERIODE KPI DAN BATAS OBSERVASI
-        |--------------------------------------------------------------------------
-        */
-
+    public function calculate(User $user, int $year, int $month): array
+    {
+        /* -------------------------------------------------------------
+         | 1. Periode KPI dan batas observasi
+         |--------------------------------------------------------------
+         */
         $periodStart = Carbon::create($year, $month, 1)->startOfMonth();
-        $periodEnd = $periodStart->copy()->endOfMonth();
+        // Batas eksklusif agar record pada detik/mikrodetik terakhir bulan tetap masuk.
+        $nextPeriodStart = $periodStart->copy()->addMonth()->startOfMonth();
 
         $now = now();
         $observationCutoff = $now->copy()->subHours(24);
 
-        // Seluruh tiket dalam bulan tersebut sudah melewati jendela 24 jam
-        // setelah penutupan apabila waktu sekarang mencapai akhir bulan + 24 jam.
+        // Seluruh snapshot periode sudah matang setelah awal bulan berikutnya + 24 jam.
         $isPeriodMatured = $now->greaterThanOrEqualTo(
-            $periodEnd->copy()->addHours(24)
+            $nextPeriodStart->copy()->addHours(24)
         );
 
-        /*
-        |--------------------------------------------------------------------------
-        | 2. QUERY SEMUA SNAPSHOT INDIVIDUAL DALAM PERIODE
-        |--------------------------------------------------------------------------
-        |
-        | Query ini tidak membatasi umur snapshot. Digunakan untuk menampilkan
-        | Repeat Incident yang sudah terdeteksi, termasuk yang masih menunggu
-        | observasi 24 jam.
-        |
-        */
-
+        /* -------------------------------------------------------------
+         | 2. Semua snapshot Individual dalam periode
+         |--------------------------------------------------------------
+         */
         $allPeriodQuery = TicketQualityRecord::query()
             ->where('user_id', $user->id)
-            ->whereBetween('snapshot_closed_at', [
-                $periodStart,
-                $periodEnd,
-            ])
+            ->where('snapshot_closed_at', '>=', $periodStart)
+            ->where('snapshot_closed_at', '<', $nextPeriodStart)
+            ->where('snapshot_closed_at', '<=', $now)
             ->whereHas('ticket', function ($query) {
                 $query->where('ticket_type', 'individual');
             });
 
-        /*
-        |--------------------------------------------------------------------------
-        | 3. REPEAT INCIDENT YANG SUDAH TERDETEKSI
-        |--------------------------------------------------------------------------
-        |
-        | Bagian ini langsung menghitung record dengan repeat_type, tanpa
-        | menunggu 24 jam. Hasilnya digunakan untuk kartu "Berulang" di UI.
-        |
-        */
+        $allRecords = (clone $allPeriodQuery)->count();
 
+        /* -------------------------------------------------------------
+         | 3. Repeat yang sudah terdeteksi (tidak menunggu 24 jam)
+         |--------------------------------------------------------------
+         */
         $detectedRepeatQuery = (clone $allPeriodQuery)
             ->whereNotNull('repeat_type');
 
         $detectedRepeatCredit = (float) (clone $detectedRepeatQuery)
             ->sum('credit');
 
-        $detectedRepeatRecords = (clone $detectedRepeatQuery)
-            ->count();
+        $detectedRepeatRecords = (clone $detectedRepeatQuery)->count();
 
-        /*
-        |--------------------------------------------------------------------------
-        | 4. SNAPSHOT YANG SUDAH MELEWATI OBSERVASI 24 JAM
-        |--------------------------------------------------------------------------
-        |
-        | Hanya snapshot yang sudah berumur minimal 24 jam yang masuk ke
-        | denominator dan numerator perhitungan Quality Score.
-        |
-        */
-
+        /* -------------------------------------------------------------
+         | 4. Snapshot yang sudah melewati observasi 24 jam
+         |--------------------------------------------------------------
+         */
         $eligibleQuery = (clone $allPeriodQuery)
             ->where('snapshot_closed_at', '<=', $observationCutoff);
 
-        $totalCredit = (float) (clone $eligibleQuery)
-            ->sum('credit');
+        $totalCredit = (float) (clone $eligibleQuery)->sum('credit');
+        $totalRecords = (clone $eligibleQuery)->count();
 
         $eligibleRepeatQuery = (clone $eligibleQuery)
             ->whereNotNull('repeat_type');
 
-        $repeatCredit = (float) (clone $eligibleRepeatQuery)
-            ->sum('credit');
-
-        $totalRecords = (clone $eligibleQuery)->count();
+        $repeatCredit = (float) (clone $eligibleRepeatQuery)->sum('credit');
         $repeatRecords = (clone $eligibleRepeatQuery)->count();
 
-        /*
-        |--------------------------------------------------------------------------
-        | 5. KREDIT YANG MASIH MENUNGGU OBSERVASI
-        |--------------------------------------------------------------------------
-        */
-
-        $pendingQuery = (clone $allPeriodQuery)
-            ->where('snapshot_closed_at', '>', $observationCutoff)
-            ->where('snapshot_closed_at', '<=', $now);
-
-        $pendingCredit = (float) (clone $pendingQuery)
-            ->sum('credit');
-
-        $pendingRecords = (clone $pendingQuery)->count();
-
-        /*
-        |--------------------------------------------------------------------------
-        | 6. BELUM ADA SNAPSHOT YANG MEMENUHI OBSERVASI
-        |--------------------------------------------------------------------------
-        |
-        | Tetap kembalikan Repeat Incident yang sudah terdeteksi agar UI dapat
-        | menampilkan angkanya. Skor Quality tetap null sampai ada kredit
-        | yang memenuhi masa observasi.
-        |
-        */
-
-        if ($totalCredit <= 0) {
-            return [
-                'total_credit' => 0,
-                'repeat_credit' => 0,
-                'repeat_rate' => null,
-                'score' => null,
-                'weight' => 40,
-
-                'total_records' => 0,
-                'repeat_records' => 0,
-
-                // Repeat terdeteksi ditampilkan langsung, tanpa menunggu 24 jam.
-                'detected_repeat_credit' => round($detectedRepeatCredit, 6),
-                'detected_repeat_records' => $detectedRepeatRecords,
-
-                'pending_credit' => round($pendingCredit, 6),
-                'pending_records' => $pendingRecords,
-
-                'is_available' => false,
-                'is_period_matured' => $isPeriodMatured,
-            ];
-        }
-
-        /*
-        |--------------------------------------------------------------------------
-        | 7. HITUNG REPEAT RATE DAN QUALITY SCORE
-        |--------------------------------------------------------------------------
-        */
-
-        // Pengaman agar kredit Repeat tidak melebihi total kredit yang dinilai.
+        // Pengaman agar numerator tidak melebihi denominator.
         $repeatCredit = min($repeatCredit, $totalCredit);
 
-        $repeatRate = ($repeatCredit / $totalCredit) * 100;
-        $qualityScore = max(0, 100 - $repeatRate);
+        /* -------------------------------------------------------------
+         | 5. Snapshot yang masih menunggu observasi
+         |--------------------------------------------------------------
+         */
+        $pendingQuery = (clone $allPeriodQuery)
+            ->where('snapshot_closed_at', '>', $observationCutoff);
 
-        $repeatRate = round($repeatRate, 2);
-        $qualityScore = round($qualityScore, 2);
+        $pendingCredit = (float) (clone $pendingQuery)->sum('credit');
+        $pendingRecords = (clone $pendingQuery)->count();
 
-        /*
-        |--------------------------------------------------------------------------
-        | 8. SIMPAN HASIL EVALUASI KPI
-        |--------------------------------------------------------------------------
-        */
+        /* -------------------------------------------------------------
+         | 6. Hitung skor jika sudah ada kredit matang
+         |--------------------------------------------------------------
+         */
+        $isAvailable = $totalCredit > 0;
 
-        DB::transaction(function () use (
-            $user,
-            $periodStart,
-            $periodEnd,
+        $repeatRate = null;
+        $qualityScore = null;
+
+        if ($isAvailable) {
+            $repeatRate = round(($repeatCredit / $totalCredit) * 100, 2);
+            $qualityScore = round(max(0, 100 - $repeatRate), 2);
+        }
+
+        /* -------------------------------------------------------------
+         | 7. Siapkan catatan evaluasi
+         |--------------------------------------------------------------
+         */
+        $notes = $this->makeNotes(
+            $isAvailable,
+            $isPeriodMatured,
             $totalCredit,
             $repeatCredit,
             $repeatRate,
+            $totalRecords,
+            $repeatRecords,
+            $detectedRepeatCredit,
+            $detectedRepeatRecords,
+            $pendingCredit,
+            $pendingRecords,
+            $allRecords
+        );
+
+        /* -------------------------------------------------------------
+         | 8. Simpan hasil evaluasi KPI
+         |--------------------------------------------------------------
+         */
+        DB::transaction(function () use (
+            $user,
+            $periodStart,
+            $nextPeriodStart,
+            $isAvailable,
             $qualityScore,
+            $repeatCredit,
+            $totalCredit,
+            $notes
+        ) {
+            $evaluation = KpiEvaluation::query()
+                ->where('user_id', $user->id)
+                ->whereDate('period_start', $periodStart)
+                ->whereDate('period_end', $nextPeriodStart->copy()->subDay())
+                ->lockForUpdate()
+                ->first();
+
+            // Productivity biasanya membuat evaluasi lebih dahulu.
+            // Tetap buat di sini agar service aman dipanggil mandiri.
+            if (!$evaluation) {
+                $evaluation = new KpiEvaluation();
+                $evaluation->user_id = $user->id;
+                $evaluation->period_start = $periodStart;
+                $evaluation->period_end = $nextPeriodStart->copy()->subDay();
+                $evaluation->status = 'draft';
+                $evaluation->save();
+            }
+
+            // Evaluasi finalized tidak boleh ditimpa oleh kalkulasi biasa.
+            if ($evaluation->status === 'finalized') {
+                return;
+            }
+
+            // Jika Quality belum tersedia, kosongkan skor lama agar tidak stale.
+            $evaluation->quality_score = $isAvailable ? $qualityScore : null;
+
+            // Final score hanya valid jika Quality dan Productivity tersedia.
+            $productivityDetail = $evaluation->details()
+                ->where('indicator_code', 'productivity')
+                ->first();
+
+            if ($isAvailable && $productivityDetail) {
+                $evaluation->final_score = round(
+                    ((float) $productivityDetail->score * 0.60)
+                        + ($qualityScore * 0.40),
+                    2
+                );
+            } else {
+                $evaluation->final_score = null;
+            }
+
+            $evaluation->save();
+
+            // actual_value = kredit Repeat yang sudah matang.
+            // target_value = seluruh kredit Individual yang sudah matang.
+            $evaluation->details()->updateOrCreate(
+                ['indicator_code' => 'quality_repeat'],
+                [
+                    'actual_value' => $isAvailable ? $repeatCredit : 0,
+                    'target_value' => $isAvailable ? $totalCredit : 0,
+                    'weight' => 40,
+                    'score' => $isAvailable ? $qualityScore : null,
+                    'notes' => $notes,
+                ]
+            );
+        });
+
+        /* -------------------------------------------------------------
+         | 9. Kembalikan data ke controller / Vue
+         |--------------------------------------------------------------
+         */
+        return [
+            // Data yang sudah melewati observasi.
+            'total_credit' => round($totalCredit, 6),
+            'repeat_credit' => round($repeatCredit, 6),
+            'repeat_rate' => $repeatRate,
+            'score' => $qualityScore,
+            'weight' => 40,
+            'total_records' => $totalRecords,
+            'repeat_records' => $repeatRecords,
+
+            // Repeat yang langsung terlihat saat terdeteksi.
+            'detected_repeat_credit' => round($detectedRepeatCredit, 6),
+            'detected_repeat_records' => $detectedRepeatRecords,
+
+            // Data yang masih menunggu 24 jam.
+            'pending_credit' => round($pendingCredit, 6),
+            'pending_records' => $pendingRecords,
+
+            'is_available' => $isAvailable,
+            'is_period_matured' => $isPeriodMatured,
+        ];
+    }
+
+    /**
+     * Membuat catatan evaluasi yang mudah dibaca admin.
+     */
+    private function makeNotes(
+        bool $isAvailable,
+        bool $isPeriodMatured,
+        float $totalCredit,
+        float $repeatCredit,
+        ?float $repeatRate,
+        int $totalRecords,
+        int $repeatRecords,
+        float $detectedRepeatCredit,
+        int $detectedRepeatRecords,
+        float $pendingCredit,
+        int $pendingRecords,
+        int $allRecords
+    ): string {
+        if (!$isAvailable) {
+            if ($pendingRecords > 0) {
+                return sprintf(
+                    'Menunggu observasi 24 jam. Kredit menunggu: %.6f (%d snapshot). Repeat terdeteksi: %.6f (%d snapshot).',
+                    $pendingCredit,
+                    $pendingRecords,
+                    $detectedRepeatCredit,
+                    $detectedRepeatRecords
+                );
+            }
+
+            if ($isPeriodMatured) {
+                return 'Tidak ada kredit tiket Individual yang dapat dinilai pada periode ini.';
+            }
+
+            if ($allRecords === 0) {
+                return 'Belum ada snapshot tiket Individual pada periode ini.';
+            }
+
+            return 'Belum ada kredit Individual yang memenuhi observasi 24 jam.';
+        }
+
+        return sprintf(
+            'Repeat matang: %.6f dari %.6f kredit (%.2f%%). Record dinilai: %d; record Repeat matang: %d. Repeat terdeteksi: %.6f kredit (%d record). Menunggu observasi: %.6f kredit (%d record). Status periode: %s.',
+            $repeatCredit,
+            $totalCredit,
+            $repeatRate ?? 0,
             $totalRecords,
             $repeatRecords,
             $detectedRepeatCredit,
@@ -191,116 +273,8 @@ class KpiQualityService
             $pendingCredit,
             $pendingRecords,
             $isPeriodMatured
-        ) {
-            $evaluation = KpiEvaluation::query()
-                ->where('user_id', $user->id)
-                ->whereDate('period_start', $periodStart)
-                ->whereDate('period_end', $periodEnd)
-                ->lockForUpdate()
-                ->first();
-
-            // Buat evaluasi jika belum tersedia.
-            if (!$evaluation) {
-                $evaluation = new KpiEvaluation();
-                $evaluation->user_id = $user->id;
-                $evaluation->period_start = $periodStart;
-                $evaluation->period_end = $periodEnd;
-                $evaluation->status = 'draft';
-                $evaluation->save();
-            }
-
-            // Evaluasi finalized tidak boleh ditimpa oleh kalkulasi otomatis.
-            if ($evaluation->status === 'finalized') {
-                return;
-            }
-
-            $evaluation->quality_score = $qualityScore;
-            $evaluation->save();
-
-            // Detail Quality: actual = Repeat Credit yang sudah matang,
-            // target = seluruh kredit Individual yang sudah matang.
-            $evaluation->details()->updateOrCreate(
-                [
-                    'indicator_code' => 'quality_repeat',
-                ],
-                [
-                    'actual_value' => $repeatCredit,
-                    'target_value' => $totalCredit,
-                    'weight' => 40,
-                    'score' => $qualityScore,
-                    'notes' => sprintf(
-                        'Repeat matang: %.6f dari %.6f kredit (%.2f%%). '
-                            . 'Record dinilai: %d; record Repeat matang: %d. '
-                            . 'Repeat terdeteksi: %.6f kredit (%d record). '
-                            . 'Menunggu observasi: %.6f kredit (%d record). '
-                            . 'Status periode: %s.',
-                        $repeatCredit,
-                        $totalCredit,
-                        $repeatRate,
-                        $totalRecords,
-                        $repeatRecords,
-                        $detectedRepeatCredit,
-                        $detectedRepeatRecords,
-                        $pendingCredit,
-                        $pendingRecords,
-                        $isPeriodMatured
-                            ? 'Masa observasi periode selesai'
-                            : 'Masih ada masa observasi',
-                    ),
-                ]
-            );
-
-            /*
-            |------------------------------------------------------------------
-            | 9. HITUNG NILAI AKHIR
-            |------------------------------------------------------------------
-            |
-            | Productivity 60% + Quality 40%.
-            | Speed tidak dimasukkan ke nilai akhir.
-            */
-
-            $productivityDetail = $evaluation->details()
-                ->where('indicator_code', 'productivity')
-                ->first();
-
-            if ($productivityDetail) {
-                $productivityScore = (float) $productivityDetail->score;
-
-                $evaluation->final_score = round(
-                    ($productivityScore * 0.60)
-                        + ($qualityScore * 0.40),
-                    2
-                );
-
-                $evaluation->save();
-            }
-        });
-
-        /*
-        |--------------------------------------------------------------------------
-        | 10. KEMBALIKAN DATA KE CONTROLLER
-        |--------------------------------------------------------------------------
-        */
-
-        return [
-            'total_credit' => round($totalCredit, 6),
-            'repeat_credit' => round($repeatCredit, 6),
-            'repeat_rate' => $repeatRate,
-            'score' => $qualityScore,
-            'weight' => 40,
-
-            'total_records' => $totalRecords,
-            'repeat_records' => $repeatRecords,
-
-            // Angka ini dipakai UI untuk menampilkan Repeat secara langsung.
-            'detected_repeat_credit' => round($detectedRepeatCredit, 6),
-            'detected_repeat_records' => $detectedRepeatRecords,
-
-            'pending_credit' => round($pendingCredit, 6),
-            'pending_records' => $pendingRecords,
-
-            'is_available' => true,
-            'is_period_matured' => $isPeriodMatured,
-        ];
+                ? 'Masa observasi periode selesai'
+                : 'Masih ada masa observasi'
+        );
     }
 }
