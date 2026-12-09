@@ -24,8 +24,8 @@ class KpiProductivityService
             ->startOfMonth();
 
         $previousEnd = $periodStart->copy()
-            ->subMonth()
-            ->endOfMonth();
+            ->subDay()
+            ->endOfDay();
 
         return DB::transaction(function () use (
             $user,
@@ -45,68 +45,112 @@ class KpiProductivityService
                 ]
             );
 
-            // Snapshot target dibuat satu kali per periode.
-            if ($evaluation->active_staff_count === 0) {
-
-                // Cari tanggal tiket pertama sejak aplikasi digunakan.
-                $firstTicketDate = Ticket::query()
-                    ->oldest('created_at')
-                    ->value('created_at');
-
-                $totalIncoming = 0;
-                $availableMonths = 0;
-
-                if ($firstTicketDate) {
-                    // Bulan tiket pertama dihitung sebagai satu bulan penuh.
-                    $firstTicketMonth = Carbon::parse($firstTicketDate)
-                        ->startOfMonth();
-
-                    // Tentukan awal periode historis yang tersedia.
-                    $availableStart = $firstTicketMonth->greaterThan($previousStart)
-                        ? $firstTicketMonth->copy()
-                        : $previousStart->copy();
-
-                    // Pastikan bulan pertama tidak melewati akhir periode historis.
-                    if ($availableStart->lte($previousEnd)) {
-                        $availableMonths = (int) $availableStart
-                            ->copy()
-                            ->startOfMonth()
-                            ->diffInMonths(
-                                $previousEnd->copy()->startOfMonth()
-                            ) + 1;
-
-                        // Hitung tiket masuk pada bulan historis yang tersedia.
-                        $totalIncoming = Ticket::query()
-                            ->whereBetween('created_at', [
-                                $availableStart,
-                                $previousEnd,
-                            ])
-                            ->count();
-                    }
-                }
-
-                $activeStaffCount = User::query()
-                    ->where('status', 'active')
-                    ->where('is_ticketing_staff', true)
-                    ->count();
-
-                // Rata-rata berdasarkan jumlah bulan yang tersedia.
-                $averageIncoming = $availableMonths > 0
-                    ? $totalIncoming / $availableMonths
-                    : 0;
-
-                $target = ($availableMonths > 0 && $activeStaffCount > 0)
-                    ? $averageIncoming / $activeStaffCount
-                    : 0;
-
-                $evaluation->update([
-                    'total_incoming_tickets' => $totalIncoming,
-                    'active_staff_count' => $activeStaffCount,
-                    'productivity_target' => round($target, 2),
-                ]);
+            // Jangan mengubah evaluasi yang sudah difinalisasi.
+            if ($evaluation->status === 'finalized') {
+                return $evaluation->fresh('details');
             }
 
-            // Akumulasi kredit tiket yang di-Close pada periode KPI.
+            /*
+             * Baseline hanya menggunakan bulan kalender
+             * yang sudah selesai.
+             *
+             * Contoh:
+             * Jika sekarang 17 November, bulan terakhir
+             * yang lengkap adalah Oktober.
+             */
+            $lastCompletedMonthEnd = Carbon::now()
+                ->startOfMonth()
+                ->subSecond();
+
+            // Batasi akhir histori pada bulan yang sudah selesai
+            // dan tidak melewati awal periode KPI.
+            $historicalEnd = $previousEnd->lt($lastCompletedMonthEnd)
+                ? $previousEnd->copy()
+                : $lastCompletedMonthEnd->copy();
+
+            $totalIncoming = 0;
+            $availableMonths = 0;
+
+            // Cari tanggal tiket pertama sejak aplikasi digunakan.
+            $firstTicketDate = Ticket::query()
+                ->oldest('created_at')
+                ->value('created_at');
+
+            if ($firstTicketDate) {
+                $firstTicketMonth = Carbon::parse($firstTicketDate)
+                    ->startOfMonth();
+
+                // Awal histori adalah yang paling akhir antara:
+                // bulan pertama aplikasi memiliki tiket atau awal
+                // rentang tiga bulan historis.
+                $availableStart = $firstTicketMonth->gt($previousStart)
+                    ? $firstTicketMonth->copy()
+                    : $previousStart->copy();
+
+                $availableEndMonth = $historicalEnd->copy()
+                    ->startOfMonth();
+
+                if ($availableStart->lte($availableEndMonth)) {
+                    // Menghitung jumlah bulan kalender yang tersedia.
+                    $availableMonths = (int) $availableStart
+                        ->copy()
+                        ->startOfMonth()
+                        ->diffInMonths($availableEndMonth) + 1;
+
+                    // Hitung seluruh tiket masuk pada bulan historis
+                    // yang tersedia.
+                    $totalIncoming = Ticket::query()
+                        ->whereBetween('created_at', [
+                            $availableStart->copy()->startOfMonth(),
+                            $historicalEnd,
+                        ])
+                        ->count();
+                }
+            }
+
+            // Seluruh staf ticketing aktif menjadi pembagi target.
+            $activeStaffCount = User::query()
+                ->where('status', 'active')
+                ->where('is_ticketing_staff', true)
+                ->count();
+
+            // Rata-rata tiket masuk per bulan yang tersedia.
+            $averageIncoming = $availableMonths > 0
+                ? $totalIncoming / $availableMonths
+                : 0;
+
+            // Target per staf.
+            $target = ($availableMonths > 0 && $activeStaffCount > 0)
+                ? $averageIncoming / $activeStaffCount
+                : 0;
+
+            $baseline = [
+                'total_incoming_tickets' => $totalIncoming,
+                'active_staff_count' => $activeStaffCount,
+                'productivity_target' => round($target, 2),
+            ];
+
+            /*
+             * Sinkronkan baseline ke SELURUH evaluasi draft
+             * pada periode yang sama.
+             *
+             * Dengan demikian Rizal, Udin, dan Asdad menggunakan
+             * total tiket historis, jumlah staf, serta target
+             * Productivity yang sama.
+             */
+            KpiEvaluation::query()
+                ->whereDate('period_start', $periodStart->toDateString())
+                ->whereDate('period_end', $periodEnd->toDateString())
+                ->where('status', 'draft')
+                ->update($baseline);
+
+            // Ambil ulang evaluasi setelah baseline disinkronkan.
+            $evaluation = $evaluation->fresh();
+
+            /*
+             * Hitung total kredit tiket yang diselesaikan
+             * pada periode KPI.
+             */
             $totalCredit = DB::table('ticket_kpi_contributions')
                 ->join(
                     'tickets',
@@ -114,7 +158,10 @@ class KpiProductivityService
                     '=',
                     'ticket_kpi_contributions.ticket_id'
                 )
-                ->where('ticket_kpi_contributions.user_id', $user->id)
+                ->where(
+                    'ticket_kpi_contributions.user_id',
+                    $user->id
+                )
                 ->where('tickets.status', 'closed')
                 ->whereBetween('tickets.closed_at', [
                     $periodStart,
@@ -124,22 +171,27 @@ class KpiProductivityService
 
             $target = (float) $evaluation->productivity_target;
 
+            // Skor maksimal 100.
             $score = $target > 0
                 ? min(($totalCredit / $target) * 100, 100)
                 : 0;
 
+            $score = round($score, 2);
+
             $evaluation->update([
-                'productivity_score' => round($score, 2),
+                'productivity_score' => $score,
             ]);
 
-            // Simpan rincian indikator Productivity.
+            // Simpan detail indikator Productivity.
             $evaluation->details()->updateOrCreate(
-                ['indicator_code' => 'productivity'],
+                [
+                    'indicator_code' => 'productivity',
+                ],
                 [
                     'actual_value' => round((float) $totalCredit, 2),
                     'target_value' => $target,
                     'weight' => 60,
-                    'score' => round($score, 2),
+                    'score' => $score,
                 ]
             );
 
