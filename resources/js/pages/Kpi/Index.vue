@@ -26,7 +26,7 @@ interface Props {
         total_records: number;
         repeat_records: number;
         pending_credit: number;
-        pending_records: number; // Tambahkan ini
+        pending_records: number;
 
         is_available: boolean;
         is_period_matured: boolean;
@@ -94,6 +94,39 @@ const formatNumber = (value: number | string) =>
     Number(value).toLocaleString('id-ID', { maximumFractionDigits: 2 });
 
 const clampPercent = (value: number) => Math.min(Math.max(value, 0), 100);
+
+/* Skala warna tunggal untuk semua skor: merah < 33%, biru 33–65%, hijau >= 66% */
+const SCORE_LOW = 33;
+const SCORE_HIGH = 66;
+
+const scoreTone = (score: number | null) => {
+    if (score === null) {
+        return {
+            bar: 'bg-muted-foreground/40',
+            stroke: 'stroke-muted-foreground/30',
+            dot: 'bg-muted-foreground/50',
+        };
+    }
+    if (score < SCORE_LOW) {
+        return {
+            bar: 'bg-rose-500',
+            stroke: 'stroke-rose-500',
+            dot: 'bg-rose-500',
+        };
+    }
+    if (score < SCORE_HIGH) {
+        return {
+            bar: 'bg-sky-500',
+            stroke: 'stroke-sky-500',
+            dot: 'bg-sky-500',
+        };
+    }
+    return {
+        bar: 'bg-emerald-500',
+        stroke: 'stroke-emerald-500',
+        dot: 'bg-emerald-500',
+    };
+};
 
 /* Durasi mempertahankan sisa detik agar angka Speed tidak hilang karena pembulatan menit. */
 const formatDuration = (seconds: number | null) => {
@@ -174,39 +207,40 @@ const surplus = computed(() =>
 
 const productivityStatus = computed(() => {
     const score = props.productivity.score;
+    const tone = scoreTone(productivityAvailable.value ? score : null);
 
     if (!productivityAvailable.value) {
         return {
             label: 'Target belum ditetapkan',
             badge: 'bg-muted text-muted-foreground',
-            bar: 'bg-muted-foreground/40',
+            ...tone,
         };
     }
     if (score >= 100) {
         return {
             label: 'Target tercapai',
             badge: 'bg-emerald-500/10 text-emerald-600',
-            bar: 'bg-emerald-500',
+            ...tone,
         };
     }
-    if (score >= 75) {
+    if (score >= SCORE_HIGH) {
         return {
             label: 'Hampir tercapai',
-            badge: 'bg-sky-500/10 text-sky-600',
-            bar: 'bg-sky-500',
+            badge: 'bg-emerald-500/10 text-emerald-600',
+            ...tone,
         };
     }
-    if (score >= 50) {
+    if (score >= SCORE_LOW) {
         return {
             label: 'Sedang berjalan',
-            badge: 'bg-amber-500/10 text-amber-600',
-            bar: 'bg-amber-500',
+            badge: 'bg-sky-500/10 text-sky-600',
+            ...tone,
         };
     }
     return {
         label: 'Perlu dikejar',
         badge: 'bg-rose-500/10 text-rose-600',
-        bar: 'bg-rose-500',
+        ...tone,
     };
 });
 
@@ -222,6 +256,43 @@ const productivitySummary = computed(() => {
     }
     return `Kumpulkan ${formatNumber(remaining.value)} kredit lagi untuk mencapai target.`;
 });
+
+const isCurrentMonth = computed(() => {
+    const now = new Date();
+    return (
+        props.period.year === now.getFullYear() &&
+        props.period.month === now.getMonth() + 1
+    );
+});
+
+/* Sisa hari termasuk hari ini */
+const daysLeft = computed(() => {
+    if (!isCurrentMonth.value) return 0;
+    const lastDay = new Date(
+        props.period.year,
+        props.period.month,
+        0,
+    ).getDate();
+    return lastDay - new Date().getDate() + 1;
+});
+
+const dailyNeeded = computed(() =>
+    isCurrentMonth.value && remaining.value > 0 && daysLeft.value > 0
+        ? remaining.value / daysLeft.value
+        : null,
+);
+
+const averageCredit = computed(() =>
+    props.contributions.total > 0
+        ? props.productivity.credit / props.contributions.total
+        : null,
+);
+
+const progressMarks = [
+    { value: SCORE_LOW, shift: '-translate-x-1/2' },
+    { value: SCORE_HIGH, shift: '-translate-x-1/2' },
+    { value: 100, shift: '-translate-x-full' },
+];
 
 /* ---------- Quality ---------- */
 const qualityAvailable = computed(
@@ -240,10 +311,12 @@ const qualityStatus = computed(() => {
             ? {
                   label: 'Menunggu observasi',
                   badge: 'bg-amber-500/10 text-amber-600',
+                  dot: 'bg-amber-500',
               }
             : {
                   label: 'Belum tersedia',
                   badge: 'bg-muted text-muted-foreground',
+                  dot: 'bg-muted-foreground/50',
               };
     }
 
@@ -251,24 +324,26 @@ const qualityStatus = computed(() => {
         return {
             label: 'Nilai sementara',
             badge: 'bg-amber-500/10 text-amber-600',
+            dot: 'bg-amber-500',
         };
     }
 
     return {
         label: 'Pengamatan selesai',
         badge: 'bg-emerald-500/10 text-emerald-600',
+        dot: 'bg-emerald-500',
     };
 });
 
 const qualitySummary = computed(() => {
     if (!qualityAvailable.value) {
         return qualityPending.value
-            ? 'Belum ada kredit Individual yang melewati masa observasi 24 jam. Skor dihitung setelah masa observasi terpenuhi.'
+            ? `${formatNumber(props.quality.pending_credit)} kredit dari ${props.quality.pending_records} snapshot belum melewati masa observasi 24 jam. Skor akan tersedia setelah ada kredit yang lolos observasi.`
             : 'Belum ada tiket Individual yang dapat dinilai pada periode ini.';
     }
 
     if (qualityPending.value) {
-        return `${formatNumber(props.quality.pending_credit)} kredit masih menunggu masa observasi 24 jam. Skor sementara dihitung dari kredit yang sudah melewati masa observasi.`;
+        return `${formatNumber(props.quality.pending_credit)} kredit dari ${props.quality.pending_records} snapshot masih menunggu observasi 24 jam. Skor sementara hanya menggunakan kredit yang sudah lolos observasi.`;
     }
 
     if (!props.quality.is_period_matured) {
@@ -286,6 +361,19 @@ const finalScoreIsProvisional = computed(
         finalScoreAvailable.value &&
         (!props.quality.is_period_matured || qualityPending.value),
 );
+
+/* Gauge melingkar untuk Nilai KPI */
+const RING_RADIUS = 80;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+const ringOffset = computed(() => {
+    const pct = finalScoreAvailable.value
+        ? clampPercent(props.final_score ?? 0)
+        : 0;
+    return RING_CIRCUMFERENCE * (1 - pct / 100);
+});
+
+const ringStroke = computed(() => scoreTone(props.final_score).stroke);
 
 const pointsOf = (score: number | null, weight: number) =>
     score === null ? null : (clampPercent(score) * weight) / 100;
@@ -308,8 +396,12 @@ const breakdown = computed(() => {
                 ? props.productivity.score
                 : null,
             points: productivityPoints,
-            bar: 'bg-primary',
-            dot: 'bg-primary',
+            bar: scoreTone(
+                productivityAvailable.value ? props.productivity.score : null,
+            ).bar,
+            dot: scoreTone(
+                productivityAvailable.value ? props.productivity.score : null,
+            ).dot,
         },
         {
             key: 'quality',
@@ -318,8 +410,10 @@ const breakdown = computed(() => {
             weight: props.quality.weight,
             score: qualityAvailable.value ? props.quality.score : null,
             points: qualityPoints,
-            bar: 'bg-violet-500',
-            dot: 'bg-violet-500',
+            bar: scoreTone(qualityAvailable.value ? props.quality.score : null)
+                .bar,
+            dot: scoreTone(qualityAvailable.value ? props.quality.score : null)
+                .dot,
         },
     ];
 });
@@ -342,23 +436,26 @@ function goToPage(url: string | null) {
 <template>
     <Head title="KPI Saya" />
 
-    <div class="space-y-6">
+    <div class="w-full space-y-6 px-4 py-6 sm:px-6 lg:px-8">
         <!-- Header -->
-        <div
-            class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end"
+        <header
+            class="sticky top-0 z-20 flex flex-col justify-between gap-4 bg-background/80 py-3 backdrop-blur sm:flex-row sm:items-center"
         >
             <div>
-                <h1 class="text-2xl font-semibold tracking-tight">KPI Saya</h1>
+                <h1 class="text-3xl font-semibold tracking-tight">KPI Saya</h1>
                 <p class="mt-1 text-sm text-muted-foreground">
                     Pencapaian {{ user.name }} pada {{ periodLabel }}
                 </p>
             </div>
 
-            <div class="flex items-center gap-2">
+            <!-- Pemilih periode: satu kontrol terpadu -->
+            <div
+                class="inline-flex w-fit items-center rounded-xl border bg-card p-1 shadow-xs"
+            >
                 <button
                     type="button"
                     aria-label="Bulan sebelumnya"
-                    class="flex h-10 w-10 items-center justify-center rounded-lg border border-input bg-background text-lg transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                    class="flex h-9 w-9 items-center justify-center rounded-lg text-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                     @click="shiftMonth(-1)"
                 >
                     ‹
@@ -369,7 +466,7 @@ function goToPage(url: string | null) {
                     :value="selectedPeriod"
                     :max="maxPeriod"
                     aria-label="Pilih periode"
-                    class="h-10 rounded-lg border border-input bg-background px-3 text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                    class="h-9 rounded-lg bg-transparent px-2 text-center text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                     @change="
                         changePeriod(($event.target as HTMLInputElement).value)
                     "
@@ -379,140 +476,209 @@ function goToPage(url: string | null) {
                     type="button"
                     aria-label="Bulan berikutnya"
                     :disabled="isCurrentOrFuture"
-                    class="flex h-10 w-10 items-center justify-center rounded-lg border border-input bg-background text-lg transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40"
+                    class="flex h-9 w-9 items-center justify-center rounded-lg text-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
                     @click="shiftMonth(1)"
                 >
                     ›
                 </button>
             </div>
-        </div>
+        </header>
 
-        <!-- 1. Nilai KPI: jawaban utama + cara menghitungnya -->
-        <section class="rounded-2xl border bg-card p-6 shadow-sm">
-            <div class="flex flex-wrap items-baseline justify-between gap-3">
-                <div>
-                    <p class="text-sm text-muted-foreground">
-                        {{
-                            finalScoreIsProvisional
-                                ? 'Nilai KPI sementara'
-                                : 'Nilai KPI'
-                        }}
-                    </p>
-                    <p
-                        class="mt-1 text-5xl font-bold tracking-tight"
-                        :class="
-                            finalScoreAvailable ? '' : 'text-muted-foreground'
-                        "
+        <!-- 1. Nilai KPI -->
+        <section class="overflow-hidden rounded-3xl border bg-card shadow-sm">
+            <div class="grid lg:grid-cols-[minmax(0,22rem)_1fr]">
+                <!-- Gauge -->
+                <div
+                    class="flex flex-col items-center justify-center gap-4 bg-muted/40 p-8 lg:border-r"
+                >
+                    <div class="relative h-56 w-56">
+                        <svg
+                            viewBox="0 0 200 200"
+                            class="h-full w-full -rotate-90"
+                            aria-hidden="true"
+                        >
+                            <circle
+                                cx="100"
+                                cy="100"
+                                :r="RING_RADIUS"
+                                fill="none"
+                                stroke-width="14"
+                                class="stroke-border"
+                            />
+                            <circle
+                                cx="100"
+                                cy="100"
+                                :r="RING_RADIUS"
+                                fill="none"
+                                stroke-width="14"
+                                stroke-linecap="round"
+                                class="transition-[stroke-dashoffset] duration-1000 ease-out motion-reduce:transition-none"
+                                :class="ringStroke"
+                                :stroke-dasharray="RING_CIRCUMFERENCE"
+                                :stroke-dashoffset="ringOffset"
+                            />
+                        </svg>
+
+                        <div
+                            class="absolute inset-0 flex flex-col items-center justify-center"
+                        >
+                            <span
+                                class="text-5xl font-semibold tracking-tight tabular-nums"
+                                :class="
+                                    finalScoreAvailable
+                                        ? ''
+                                        : 'text-muted-foreground'
+                                "
+                            >
+                                {{
+                                    finalScoreAvailable
+                                        ? `${formatNumber(final_score ?? 0)}%`
+                                        : '-'
+                                }}
+                            </span>
+                            <span class="mt-1 text-sm text-muted-foreground">
+                                {{
+                                    finalScoreIsProvisional
+                                        ? 'Nilai KPI sementara'
+                                        : 'Nilai KPI'
+                                }}
+                            </span>
+                        </div>
+                    </div>
+
+                    <span
+                        v-if="finalScoreIsProvisional"
+                        class="inline-flex items-center gap-1.5 rounded-full bg-amber-500/10 px-3 py-1 text-xs font-medium text-amber-600"
                     >
-                        {{
-                            finalScoreAvailable
-                                ? `${formatNumber(final_score ?? 0)}%`
-                                : '-'
-                        }}
-                    </p>
+                        <span
+                            class="h-1.5 w-1.5 rounded-full bg-amber-500"
+                        ></span>
+                        Masih bisa berubah
+                    </span>
+                    <span
+                        v-else-if="finalScoreAvailable"
+                        class="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-600"
+                    >
+                        <span
+                            class="h-1.5 w-1.5 rounded-full bg-emerald-500"
+                        ></span>
+                        Nilai final
+                    </span>
                 </div>
 
-                <span
-                    v-if="finalScoreIsProvisional"
-                    class="rounded-full bg-amber-500/10 px-3 py-1 text-xs font-medium text-amber-600"
-                >
-                    Masih bisa berubah
-                </span>
-            </div>
+                <!-- Rincian -->
+                <div class="flex flex-col justify-center p-6 sm:p-8">
+                    <h2 class="text-lg font-semibold">
+                        Dari mana nilai ini berasal
+                    </h2>
+                    <p class="mt-1 text-sm text-muted-foreground">
+                        <template v-if="!finalScoreAvailable">
+                            Nilai muncul setelah Productivity dan Quality
+                            tersedia.
+                        </template>
+                        <template v-else-if="finalScoreIsProvisional">
+                            Quality masih menunggu masa observasi 24 jam, jadi
+                            nilai ini belum final.
+                        </template>
+                        <template v-else>
+                            Nilai ini sudah final untuk {{ periodLabel }}.
+                        </template>
+                    </p>
 
-            <p class="mt-2 text-sm text-muted-foreground">
-                <template v-if="!finalScoreAvailable">
-                    Nilai muncul setelah Productivity dan Quality tersedia.
-                </template>
-                <template v-else-if="finalScoreIsProvisional">
-                    Quality masih menunggu masa observasi 24 jam, jadi nilai ini
-                    belum final.
-                </template>
-                <template v-else>
-                    Nilai ini sudah final untuk {{ periodLabel }}.
-                </template>
-            </p>
+                    <p
+                        class="mt-4 w-fit rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground"
+                    >
+                        Nilai KPI = Productivity {{ productivity.weight }}% +
+                        Quality {{ quality.weight }}%. Speed hanya informasi.
+                    </p>
 
-            <!-- Rincian: dari mana nilai ini berasal -->
-            <div class="mt-6 border-t pt-5">
-                <p class="text-sm font-medium">Dari mana nilai ini berasal</p>
-                <p class="mt-1 text-xs text-muted-foreground">
-                    Nilai KPI = Productivity {{ productivity.weight }}% +
-                    Quality {{ quality.weight }}%. Speed hanya informasi.
-                </p>
+                    <ul class="mt-6 space-y-5">
+                        <li v-for="item in breakdown" :key="item.key">
+                            <div
+                                class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"
+                            >
+                                <div class="flex items-center gap-2">
+                                    <span
+                                        class="h-2.5 w-2.5 shrink-0 rounded-full"
+                                        :class="item.dot"
+                                    ></span>
+                                    <span class="font-medium">
+                                        {{ item.name }}
+                                    </span>
+                                    <span
+                                        class="rounded-md bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
+                                    >
+                                        bobot {{ item.weight }}%
+                                    </span>
+                                </div>
 
-                <ul class="mt-4 space-y-4">
-                    <li v-for="item in breakdown" :key="item.key">
-                        <div class="flex items-baseline justify-between gap-3">
-                            <div class="flex min-w-0 items-center gap-2">
-                                <span
-                                    class="h-2.5 w-2.5 shrink-0 rounded-full"
-                                    :class="item.dot"
-                                ></span>
-                                <span class="font-medium">{{ item.name }}</span>
-                                <span class="text-xs text-muted-foreground">
-                                    bobot {{ item.weight }}%
+                                <span class="text-sm tabular-nums">
+                                    <template v-if="item.points !== null">
+                                        <span class="text-muted-foreground">
+                                            {{ formatNumber(item.score ?? 0) }}%
+                                            × {{ item.weight }}% =
+                                        </span>
+                                        <span class="font-semibold">
+                                            {{ formatNumber(item.points) }} poin
+                                        </span>
+                                    </template>
+                                    <span v-else class="text-muted-foreground">
+                                        Belum tersedia
+                                    </span>
                                 </span>
                             </div>
 
-                            <span class="shrink-0 text-sm">
-                                <template v-if="item.points !== null">
-                                    <span class="text-muted-foreground">
-                                        {{ formatNumber(item.score ?? 0) }}% ×
-                                        {{ item.weight }}% =
-                                    </span>
-                                    <span class="font-semibold">
-                                        {{ formatNumber(item.points) }} poin
-                                    </span>
-                                </template>
-                                <span v-else class="text-muted-foreground">
-                                    Belum tersedia
-                                </span>
-                            </span>
-                        </div>
-
-                        <!-- Bar: lebar penuh = bobot maksimal -->
-                        <div
-                            class="mt-2 h-2 overflow-hidden rounded-full bg-muted"
-                        >
+                            <!-- Bar: lebar penuh = bobot maksimal -->
                             <div
-                                class="h-full rounded-full transition-all duration-500"
-                                :class="item.bar"
-                                :style="{
-                                    width: `${item.points !== null && item.weight > 0 ? (item.points / item.weight) * 100 : 0}%`,
-                                }"
-                            ></div>
-                        </div>
-                        <p class="mt-1 text-xs text-muted-foreground">
-                            {{ item.hint }}
-                        </p>
-                    </li>
-                </ul>
+                                class="mt-2.5 h-2 overflow-hidden rounded-full bg-muted"
+                            >
+                                <div
+                                    class="h-full rounded-full transition-all duration-700 ease-out motion-reduce:transition-none"
+                                    :class="item.bar"
+                                    :style="{
+                                        width: `${item.points !== null && item.weight > 0 ? (item.points / item.weight) * 100 : 0}%`,
+                                    }"
+                                ></div>
+                            </div>
+                            <p class="mt-1.5 text-xs text-muted-foreground">
+                                {{ item.hint }}
+                            </p>
+                        </li>
+                    </ul>
+                </div>
             </div>
         </section>
 
-        <!-- 2. Productivity & Quality berdampingan -->
+        <!-- 2. Productivity & Quality -->
         <div class="grid gap-6 lg:grid-cols-2">
             <!-- Productivity -->
-            <section class="flex flex-col rounded-2xl border bg-card p-6">
+            <section
+                class="flex flex-col rounded-3xl border bg-card p-6 shadow-sm"
+            >
                 <div class="flex items-start justify-between gap-3">
                     <div>
-                        <h2 class="font-semibold">Productivity</h2>
+                        <h2 class="text-lg font-semibold">Productivity</h2>
                         <p class="mt-1 text-sm text-muted-foreground">
                             {{ productivitySummary }}
                         </p>
                     </div>
                     <span
-                        class="shrink-0 rounded-full px-2.5 py-1 text-xs font-medium"
+                        class="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium"
                         :class="productivityStatus.badge"
                     >
+                        <span
+                            class="h-1.5 w-1.5 rounded-full"
+                            :class="productivityStatus.dot"
+                        ></span>
                         {{ productivityStatus.label }}
                     </span>
                 </div>
 
-                <div class="mt-5">
+                <div class="mt-6">
                     <div class="flex items-baseline justify-between">
-                        <span class="text-3xl font-semibold">
+                        <span
+                            class="text-4xl font-semibold tracking-tight tabular-nums"
+                        >
                             {{
                                 productivityAvailable
                                     ? `${formatNumber(productivity.score)}%`
@@ -524,7 +690,7 @@ function goToPage(url: string | null) {
                         </span>
                     </div>
                     <div
-                        class="mt-2 h-2.5 overflow-hidden rounded-full bg-muted"
+                        class="mt-3 h-3 overflow-hidden rounded-full bg-muted"
                         role="progressbar"
                         :aria-valuenow="productivityProgress"
                         aria-valuemin="0"
@@ -532,67 +698,146 @@ function goToPage(url: string | null) {
                         aria-label="Progres Productivity"
                     >
                         <div
-                            class="h-full rounded-full transition-all duration-700 ease-out"
+                            class="h-full rounded-full transition-all duration-700 ease-out motion-reduce:transition-none"
                             :class="productivityStatus.bar"
                             :style="{ width: `${productivityProgress}%` }"
                         ></div>
                     </div>
+
+                    <!-- Penanda ambang status -->
+                    <div class="relative mt-1.5 h-4" aria-hidden="true">
+                        <span
+                            v-for="mark in progressMarks"
+                            :key="mark.value"
+                            class="absolute text-[11px] text-muted-foreground tabular-nums"
+                            :class="mark.shift"
+                            :style="{ left: `${mark.value}%` }"
+                        >
+                            {{ mark.value }}%
+                        </span>
+                    </div>
                 </div>
 
-                <dl class="mt-5 grid grid-cols-3 gap-3">
-                    <div class="rounded-xl bg-muted/60 p-3">
-                        <dt class="text-xs text-muted-foreground">Kredit</dt>
-                        <dd class="mt-1 text-lg font-semibold">
-                            {{ formatNumber(productivity.credit) }}
-                        </dd>
-                    </div>
-                    <div class="rounded-xl bg-muted/60 p-3">
-                        <dt class="text-xs text-muted-foreground">Target</dt>
-                        <dd class="mt-1 text-lg font-semibold">
-                            {{ formatNumber(productivity.target) }}
-                        </dd>
-                    </div>
-                    <div class="rounded-xl bg-muted/60 p-3">
-                        <dt class="text-xs text-muted-foreground">
-                            {{ surplus > 0 ? 'Kelebihan' : 'Sisa' }}
-                        </dt>
-                        <dd class="mt-1 text-lg font-semibold">
-                            {{
-                                !productivityAvailable
-                                    ? '-'
-                                    : formatNumber(
-                                          surplus > 0 ? surplus : remaining,
-                                      )
-                            }}
-                        </dd>
-                    </div>
-                </dl>
+                <div class="mt-auto pt-6">
+                    <dl
+                        class="grid grid-cols-3 divide-x rounded-2xl border bg-muted/30"
+                    >
+                        <div class="p-4">
+                            <dt class="text-xs text-muted-foreground">
+                                Kredit
+                            </dt>
+                            <dd class="mt-1 text-xl font-semibold tabular-nums">
+                                {{ formatNumber(productivity.credit) }}
+                            </dd>
+                        </div>
+                        <div class="p-4">
+                            <dt class="text-xs text-muted-foreground">
+                                Target
+                            </dt>
+                            <dd class="mt-1 text-xl font-semibold tabular-nums">
+                                {{ formatNumber(productivity.target) }}
+                            </dd>
+                        </div>
+                        <div class="p-4">
+                            <dt class="text-xs text-muted-foreground">
+                                {{ surplus > 0 ? 'Kelebihan' : 'Sisa' }}
+                            </dt>
+                            <dd class="mt-1 text-xl font-semibold tabular-nums">
+                                {{
+                                    !productivityAvailable
+                                        ? '-'
+                                        : formatNumber(
+                                              surplus > 0 ? surplus : remaining,
+                                          )
+                                }}
+                            </dd>
+                        </div>
+                    </dl>
+
+                    <ul class="mt-4 divide-y rounded-2xl border text-sm">
+                        <li
+                            class="flex items-center justify-between gap-3 px-4 py-3"
+                        >
+                            <span class="text-muted-foreground"
+                                >Tiket Closed</span
+                            >
+                            <span class="font-medium tabular-nums">
+                                {{ contributions.total }} tiket
+                            </span>
+                        </li>
+                        <li
+                            class="flex items-center justify-between gap-3 px-4 py-3"
+                        >
+                            <span class="text-muted-foreground">
+                                Rata-rata kredit per tiket
+                            </span>
+                            <span class="font-medium tabular-nums">
+                                {{
+                                    averageCredit === null
+                                        ? '-'
+                                        : formatNumber(averageCredit)
+                                }}
+                            </span>
+                        </li>
+                        <li
+                            class="flex items-center justify-between gap-3 px-4 py-3"
+                        >
+                            <span class="text-muted-foreground">
+                                Kebutuhan per hari
+                            </span>
+                            <span class="text-right font-medium tabular-nums">
+                                <template v-if="dailyNeeded !== null">
+                                    {{ formatNumber(dailyNeeded) }} kredit
+                                    <span
+                                        class="font-normal text-muted-foreground"
+                                    >
+                                        · sisa {{ daysLeft }} hari
+                                    </span>
+                                </template>
+                                <template
+                                    v-else-if="
+                                        productivityAvailable && remaining === 0
+                                    "
+                                >
+                                    Target sudah tercapai
+                                </template>
+                                <template v-else>-</template>
+                            </span>
+                        </li>
+                    </ul>
+                </div>
             </section>
 
             <!-- Quality -->
-
-            <!-- Quality -->
-            <section class="flex flex-col rounded-2xl border bg-card p-6">
+            <section
+                class="flex flex-col rounded-3xl border bg-card p-6 shadow-sm"
+            >
                 <div class="flex items-start justify-between gap-3">
                     <div>
-                        <h2 class="font-semibold">Quality</h2>
+                        <h2 class="text-lg font-semibold">Quality</h2>
                         <p class="mt-1 text-sm text-muted-foreground">
                             {{ qualitySummary }}
                         </p>
                     </div>
 
                     <span
-                        class="shrink-0 rounded-full px-2.5 py-1 text-xs font-medium"
+                        class="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium"
                         :class="qualityStatus.badge"
                     >
+                        <span
+                            class="h-1.5 w-1.5 rounded-full"
+                            :class="qualityStatus.dot"
+                        ></span>
                         {{ qualityStatus.label }}
                     </span>
                 </div>
 
                 <!-- Quality Score dan Repeat Rate -->
-                <div class="mt-5">
-                    <div class="flex items-baseline justify-between">
-                        <span class="text-3xl font-semibold">
+                <div class="mt-6">
+                    <div class="flex items-baseline justify-between gap-3">
+                        <span
+                            class="text-4xl font-semibold tracking-tight tabular-nums"
+                        >
                             {{
                                 qualityAvailable
                                     ? `${formatNumber(quality.score ?? 0)}%`
@@ -600,18 +845,22 @@ function goToPage(url: string | null) {
                             }}
                         </span>
 
-                        <span class="text-xs text-muted-foreground">
-                            Repeat Rate
-                            {{
-                                quality.repeat_rate === null
-                                    ? '-'
-                                    : `${formatNumber(quality.repeat_rate)}%`
-                            }}
+                        <span class="text-right text-xs text-muted-foreground">
+                            Repeat Rate (kredit yang dinilai)
+                            <span
+                                class="ml-1 font-medium text-foreground tabular-nums"
+                            >
+                                {{
+                                    quality.repeat_rate === null
+                                        ? '-'
+                                        : `${formatNumber(quality.repeat_rate)}%`
+                                }}
+                            </span>
                         </span>
                     </div>
 
                     <div
-                        class="mt-2 h-2.5 overflow-hidden rounded-full bg-muted"
+                        class="mt-3 h-3 overflow-hidden rounded-full bg-muted"
                         role="progressbar"
                         :aria-valuenow="qualityProgress"
                         aria-valuemin="0"
@@ -619,70 +868,95 @@ function goToPage(url: string | null) {
                         aria-label="Progres Quality"
                     >
                         <div
-                            class="h-full rounded-full bg-violet-500 transition-all duration-700 ease-out"
+                            class="h-full rounded-full transition-all duration-700 ease-out motion-reduce:transition-none"
+                            :class="
+                                scoreTone(
+                                    qualityAvailable ? quality.score : null,
+                                ).bar
+                            "
                             :style="{ width: `${qualityProgress}%` }"
                         ></div>
                     </div>
                 </div>
 
                 <!-- Rincian kredit Quality -->
-                <dl class="mt-5 grid grid-cols-3 gap-3">
-                    <!-- Kredit yang sudah melewati observasi -->
-                    <div class="rounded-xl bg-muted/60 p-3">
-                        <dt class="text-xs text-muted-foreground">Dinilai</dt>
-
-                        <dd class="mt-1 text-lg font-semibold">
+                <dl
+                    class="mt-6 grid grid-cols-3 divide-x rounded-2xl border bg-muted/30"
+                >
+                    <div class="p-4">
+                        <dt class="text-xs text-muted-foreground">
+                            Kredit dinilai
+                        </dt>
+                        <dd class="mt-1 text-xl font-semibold tabular-nums">
                             {{ formatNumber(quality.total_credit) }}
                         </dd>
-
                         <p class="mt-0.5 text-xs text-muted-foreground">
-                            Kredit memenuhi observasi
+                            Lolos observasi 24 jam
                         </p>
                     </div>
 
-                    <!-- Repeat Incident langsung terdeteksi -->
-                    <div class="rounded-xl bg-muted/60 p-3">
-                        <dt class="text-xs text-muted-foreground">Berulang</dt>
-
-                        <dd class="mt-1 text-lg font-semibold text-amber-500">
+                    <div class="p-4">
+                        <dt class="text-xs text-muted-foreground">
+                            Repeat terdeteksi
+                        </dt>
+                        <dd
+                            class="mt-1 text-xl font-semibold text-amber-500 tabular-nums"
+                        >
                             {{ formatNumber(quality.detected_repeat_credit) }}
                         </dd>
-
                         <p class="mt-0.5 text-xs text-muted-foreground">
                             {{ quality.detected_repeat_records }}
                             snapshot terdampak
                         </p>
                     </div>
 
-                    <!-- Kredit yang menunggu observasi -->
-                    <div class="rounded-xl bg-muted/60 p-3">
-                        <dt class="text-xs text-muted-foreground">Menunggu</dt>
-
-                        <dd class="mt-1 text-lg font-semibold">
+                    <div class="p-4">
+                        <dt class="text-xs text-muted-foreground">
+                            Menunggu observasi
+                        </dt>
+                        <dd class="mt-1 text-xl font-semibold tabular-nums">
                             {{ formatNumber(quality.pending_credit) }}
                         </dd>
-
                         <p class="mt-0.5 text-xs text-muted-foreground">
                             {{ quality.pending_records }}
-                            snapshot
+                            snapshot belum 24 jam
                         </p>
                     </div>
                 </dl>
 
-                <p class="mt-2 text-xs text-muted-foreground">
-                    Angka menunjukkan kredit kontribusi tiket Individual, bukan
-                    tambahan kredit Productivity.
-                </p>
+                <div
+                    class="mt-4 space-y-2 text-xs leading-relaxed text-muted-foreground"
+                >
+                    <p>
+                        Angka menunjukkan kredit kontribusi tiket Individual,
+                        bukan tambahan kredit Productivity.
+                    </p>
+                    <p>
+                        Repeat terdeteksi mencakup snapshot yang masih menunggu
+                        observasi. Hanya kredit Repeat Incident yang sudah lolos
+                        observasi 24 jam yang masuk ke Repeat Rate dan
+                        memengaruhi Quality Score. Karena itu, Repeat terdeteksi
+                        bisa lebih besar daripada kredit berulang yang sedang
+                        dinilai.
+                    </p>
+                </div>
 
-                <!-- Keterangan Repeat Incident -->
-                <details class="group mt-4 rounded-xl border p-3 text-sm">
+                <details
+                    class="group mt-4 rounded-2xl border bg-muted/30 p-4 text-sm open:bg-card"
+                >
                     <summary
-                        class="cursor-pointer font-medium marker:text-muted-foreground"
+                        class="flex cursor-pointer list-none items-center justify-between font-medium [&::-webkit-details-marker]:hidden"
                     >
                         Apa itu Repeat Incident?
+                        <span
+                            class="text-muted-foreground transition-transform group-open:rotate-90"
+                            aria-hidden="true"
+                        >
+                            ›
+                        </span>
                     </summary>
 
-                    <p class="mt-2 text-muted-foreground">
+                    <p class="mt-3 text-muted-foreground">
                         Repeat Incident adalah gangguan yang terdeteksi kembali
                         pada site dan kategori kendala yang sama, maksimal 24
                         jam setelah tiket sebelumnya Closed.
@@ -699,12 +973,12 @@ function goToPage(url: string | null) {
         </div>
 
         <!-- 3. Speed (informasi saja) -->
-        <section class="rounded-2xl border bg-card p-6">
+        <section class="rounded-3xl border bg-card p-6 shadow-sm">
             <div
                 class="flex flex-col justify-between gap-3 sm:flex-row sm:items-start"
             >
                 <div>
-                    <h2 class="font-semibold">Speed</h2>
+                    <h2 class="text-lg font-semibold">Speed</h2>
                     <p class="mt-1 max-w-xl text-sm text-muted-foreground">
                         Lama kamu menangani tiket yang selesai pada
                         {{ periodLabel }}.
@@ -718,26 +992,29 @@ function goToPage(url: string | null) {
                 </span>
             </div>
 
-            <dl v-if="speedAvailable" class="mt-5 grid gap-3 sm:grid-cols-3">
-                <div class="rounded-xl bg-muted/60 p-4">
+            <dl
+                v-if="speedAvailable"
+                class="mt-5 grid divide-y rounded-2xl border bg-muted/30 sm:grid-cols-3 sm:divide-x sm:divide-y-0"
+            >
+                <div class="p-5">
                     <dt class="text-xs text-muted-foreground">
                         Rata-rata durasi
                     </dt>
-                    <dd class="mt-1 text-xl font-semibold">
+                    <dd class="mt-1 text-2xl font-semibold tabular-nums">
                         {{ formatDuration(speed.average_seconds) }}
                     </dd>
                 </div>
-                <div class="rounded-xl bg-muted/60 p-4">
+                <div class="p-5">
                     <dt class="text-xs text-muted-foreground">
                         Jumlah periode handle
                     </dt>
-                    <dd class="mt-1 text-xl font-semibold">
+                    <dd class="mt-1 text-2xl font-semibold tabular-nums">
                         {{ speed.period_count }}
                     </dd>
                 </div>
-                <div class="rounded-xl bg-muted/60 p-4">
+                <div class="p-5">
                     <dt class="text-xs text-muted-foreground">Total durasi</dt>
-                    <dd class="mt-1 text-xl font-semibold">
+                    <dd class="mt-1 text-2xl font-semibold tabular-nums">
                         {{ formatDuration(speed.total_seconds) }}
                     </dd>
                 </div>
@@ -745,7 +1022,7 @@ function goToPage(url: string | null) {
 
             <div
                 v-else
-                class="mt-5 rounded-xl border border-dashed p-8 text-center"
+                class="mt-5 rounded-2xl border border-dashed p-8 text-center"
             >
                 <p class="font-medium">Belum ada data Speed</p>
                 <p class="mx-auto mt-1 max-w-sm text-sm text-muted-foreground">
@@ -756,12 +1033,14 @@ function goToPage(url: string | null) {
         </section>
 
         <!-- 4. Riwayat kontribusi tiket -->
-        <section class="rounded-2xl border bg-card p-6">
+        <section class="rounded-3xl border bg-card p-6 shadow-sm">
             <div
                 class="flex flex-col justify-between gap-2 sm:flex-row sm:items-center"
             >
                 <div>
-                    <h2 class="font-semibold">Riwayat Kontribusi Tiket</h2>
+                    <h2 class="text-lg font-semibold">
+                        Riwayat Kontribusi Tiket
+                    </h2>
                     <p class="mt-1 text-sm text-muted-foreground">
                         Tiket Closed yang menambah kredit Productivity pada
                         {{ periodLabel }}.
@@ -769,20 +1048,23 @@ function goToPage(url: string | null) {
                 </div>
 
                 <span
-                    class="w-fit rounded-full bg-muted px-3 py-1 text-sm font-medium"
+                    class="w-fit rounded-full bg-muted px-3 py-1 text-sm font-medium tabular-nums"
                 >
                     {{ contributions.total }} tiket
                 </span>
             </div>
 
-            <ul v-if="contributions.data.length" class="mt-5 space-y-2.5">
+            <ul
+                v-if="contributions.data.length"
+                class="mt-5 divide-y overflow-hidden rounded-2xl border"
+            >
                 <li
                     v-for="item in contributions.data"
                     :key="item.ticket_id"
-                    class="flex items-center gap-4 rounded-xl border p-4 transition-colors hover:bg-muted/40"
+                    class="flex items-center gap-4 px-4 py-3.5 transition-colors hover:bg-muted/40"
                 >
                     <div
-                        class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-xs font-bold"
+                        class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-semibold"
                         :class="
                             item.ticket_type === 'gamas'
                                 ? 'bg-orange-500/10 text-orange-600'
@@ -807,10 +1089,12 @@ function goToPage(url: string | null) {
                     </div>
 
                     <div class="shrink-0 text-right">
-                        <p class="text-lg font-semibold text-emerald-600">
+                        <p
+                            class="text-lg font-semibold text-emerald-600 tabular-nums"
+                        >
                             +{{ formatNumber(item.credit) }}
                         </p>
-                        <p class="text-xs text-muted-foreground">
+                        <p class="text-xs text-muted-foreground tabular-nums">
                             <template
                                 v-if="ticketCreditShare(item.credit) !== null"
                             >
@@ -828,7 +1112,7 @@ function goToPage(url: string | null) {
 
             <div
                 v-else
-                class="mt-5 rounded-xl border border-dashed p-10 text-center"
+                class="mt-5 rounded-2xl border border-dashed p-10 text-center"
             >
                 <p class="font-medium">Belum ada kontribusi tiket</p>
                 <p class="mx-auto mt-1 max-w-sm text-sm text-muted-foreground">
@@ -839,9 +1123,9 @@ function goToPage(url: string | null) {
 
             <div
                 v-if="contributions.last_page > 1"
-                class="mt-6 flex flex-col justify-between gap-3 border-t pt-4 sm:flex-row sm:items-center"
+                class="mt-5 flex flex-col justify-between gap-3 sm:flex-row sm:items-center"
             >
-                <p class="text-sm text-muted-foreground">
+                <p class="text-sm text-muted-foreground tabular-nums">
                     Menampilkan {{ contributions.from }}–{{
                         contributions.to
                     }}
@@ -856,7 +1140,7 @@ function goToPage(url: string | null) {
                     <button
                         type="button"
                         :disabled="!contributions.prev_page_url"
-                        class="rounded-lg border px-4 py-2 text-sm transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40"
+                        class="rounded-xl border bg-background px-4 py-2 text-sm font-medium transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-background"
                         @click="goToPage(contributions.prev_page_url)"
                     >
                         ← Sebelumnya
@@ -865,7 +1149,7 @@ function goToPage(url: string | null) {
                     <button
                         type="button"
                         :disabled="!contributions.next_page_url"
-                        class="rounded-lg border px-4 py-2 text-sm transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40"
+                        class="rounded-xl border bg-background px-4 py-2 text-sm font-medium transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-background"
                         @click="goToPage(contributions.next_page_url)"
                     >
                         Berikutnya →

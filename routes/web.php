@@ -3,6 +3,7 @@
 use App\Events\TestReverbEvent;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\KpiController;
+use App\Http\Controllers\KpiTeamController;
 use App\Http\Controllers\RestitutionController;
 use App\Http\Controllers\SlaMonthlyReportController;
 use App\Http\Controllers\SlaRuleController;
@@ -236,8 +237,21 @@ Route::middleware(['auth', 'verified'])->group(function () {
         [TicketDisruptionReportExportController::class, 'downloadPdf']
     )->name('reports.ticket-disruptions.export.pdf');
 
+    // KPI pribadi untuk staf ticketing
     Route::get('/kpi-saya', [KpiController::class, 'index'])
         ->name('kpi.index');
+
+    // Monitoring KPI seluruh staf Support
+    Route::prefix('kpi-karyawan')
+        ->name('kpi.team.')
+        ->controller(KpiTeamController::class)
+        ->group(function () {
+            Route::get('/', 'index')->name('index');
+
+            Route::get('/{user}', 'show')
+                ->whereNumber('user')
+                ->name('show');
+        });
 });
 
 require __DIR__ . '/settings.php';

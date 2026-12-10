@@ -236,7 +236,7 @@ class KpiController extends Controller
                 'repeat_records' => $quality['repeat_records'],
 
                 'pending_credit' => $quality['pending_credit'],
-
+                'pending_records' => $quality['pending_records'],
                 'is_available' => $quality['is_available'],
                 'is_period_matured' => $quality['is_period_matured'],
 
