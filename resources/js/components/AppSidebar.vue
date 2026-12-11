@@ -1,19 +1,18 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import { Link, usePage } from '@inertiajs/vue3';
+
 import {
     LayoutDashboard,
-    Plus,
     Ticket,
     TriangleAlert,
-    Undo2,
     Settings2,
-    FlaskConical,
     CalendarDays,
     History,
     FileText,
     ChartNoAxesCombined,
+    Users,
 } from '@lucide/vue';
-import { computed } from 'vue';
 
 import AppLogo from '@/components/AppLogo.vue';
 import NavUser from '@/components/NavUser.vue';
@@ -37,9 +36,7 @@ import { dashboard } from '@/routes';
 import type { NavItem } from '@/types';
 
 type MenuItem = NavItem & {
-    /** Opsional: tampilkan angka kecil di kanan menu (mis. jumlah tiket baru) */
     badge?: string | number;
-    /** true = hanya aktif jika URL persis sama (dipakai untuk Dashboard) */
     exact?: boolean;
 };
 
@@ -48,7 +45,78 @@ type MenuGroup = {
     items: MenuItem[];
 };
 
-const menuGroups: MenuGroup[] = [
+type AuthUser = {
+    id?: number;
+    name?: string;
+    is_role?: number | string;
+    is_ticketing_staff?: boolean | number | string;
+};
+
+const page = usePage();
+
+// Ambil informasi pengguna yang dibagikan melalui Inertia.
+const authUser = computed(() => {
+    const props = page.props as unknown as {
+        auth?: {
+            user?: AuthUser | null;
+        };
+    };
+
+    return props.auth?.user ?? null;
+});
+
+/*
+|--------------------------------------------------------------------------
+| MENU KPI BERDASARKAN AKUN
+|--------------------------------------------------------------------------
+|
+| Role 3 + is_ticketing_staff = 1:
+|   KPI Saya
+|
+| Role 3 + is_ticketing_staff = 0:
+|   KPI Karyawan
+|
+| Role selain 3:
+|   Tidak menampilkan menu KPI.
+|
+*/
+
+const kpiMenuItem = computed<MenuItem | null>(() => {
+    const role = Number(authUser.value?.is_role);
+    const isTicketingStaff = Number(authUser.value?.is_ticketing_staff);
+
+    if (role !== 3) {
+        return null;
+    }
+
+    if (isTicketingStaff === 1) {
+        return {
+            title: 'KPI Saya',
+            href: '/kpi-saya',
+            icon: ChartNoAxesCombined,
+            exact: true,
+        };
+    }
+
+    if (isTicketingStaff === 0) {
+        return {
+            title: 'KPI Karyawan',
+            href: '/kpi-karyawan',
+            icon: Users,
+            exact: true,
+        };
+    }
+
+    return null;
+});
+
+/*
+|--------------------------------------------------------------------------
+| MENU SIDEBAR
+|--------------------------------------------------------------------------
+*/
+
+const menuGroups = computed<MenuGroup[]>(() => [
     {
         label: 'Platform',
         items: [
@@ -58,12 +126,7 @@ const menuGroups: MenuGroup[] = [
                 icon: LayoutDashboard,
                 exact: true,
             },
-            {
-                title: 'KPI Saya',
-                href: '/kpi-saya',
-                icon: ChartNoAxesCombined,
-                exact: true,
-            },
+            ...(kpiMenuItem.value ? [kpiMenuItem.value] : []),
         ],
     },
     {
@@ -90,11 +153,6 @@ const menuGroups: MenuGroup[] = [
                 href: '/sla-rules',
                 icon: Settings2,
             },
-            // {
-            //     title: 'SLA Test',
-            //     href: '/admin/sla-test',
-            //     icon: FlaskConical,
-            // },
             {
                 title: 'Laporan SLA Bulanan',
                 href: '/sla-reports',
@@ -118,8 +176,13 @@ const menuGroups: MenuGroup[] = [
             },
         ],
     },
-];
-const page = usePage();
+]);
+
+/*
+|--------------------------------------------------------------------------
+| ACTIVE MENU
+|--------------------------------------------------------------------------
+*/
 
 // href bisa berupa string atau objek Wayfinder ({ url, method })
 const toPath = (href: MenuItem['href']): string => {
@@ -164,10 +227,8 @@ const isActive = (item: MenuItem): boolean => {
         </SidebarHeader>
 
         <SidebarContent class="overflow-x-hidden">
-            <!-- Aksi utama: membuat tiket baru -->
-
             <template v-for="(group, index) in menuGroups" :key="group.label">
-                <!-- Garis putus-putus seperti perforasi tiket -->
+                <!-- Separator antar kelompok menu -->
                 <SidebarSeparator
                     v-if="index > 0"
                     class="mx-4 my-1 w-auto border-t border-dashed border-sidebar-border bg-transparent"
@@ -198,7 +259,7 @@ const isActive = (item: MenuItem): boolean => {
                                     as-child
                                     :is-active="isActive(item)"
                                     :tooltip="item.title"
-                                    class="h-10 rounded-xl px-3 text-sidebar-foreground/70 transition-colors duration-150 hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-amber-500/60 data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium data-[active=true]:text-sidebar-foreground [&>svg]:transition-colors data-[active=true]:[&>svg]:text-amber-600 dark:data-[active=true]:[&>svg]:text-amber-400"
+                                    class="h-10 rounded-xl px-3 text-sidebar-foreground/70 transition-colors duration-150 hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-amber-500/60 focus-visible:outline-none data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium data-[active=true]:text-sidebar-foreground [&>svg]:transition-colors data-[active=true]:[&>svg]:text-amber-600 dark:data-[active=true]:[&>svg]:text-amber-400"
                                 >
                                     <Link :href="item.href">
                                         <component :is="item.icon" />
@@ -223,6 +284,7 @@ const isActive = (item: MenuItem): boolean => {
             <SidebarSeparator
                 class="mx-2 w-auto border-t border-dashed border-sidebar-border bg-transparent"
             />
+
             <NavUser />
         </SidebarFooter>
     </Sidebar>
