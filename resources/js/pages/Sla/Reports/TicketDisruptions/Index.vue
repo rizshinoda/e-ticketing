@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { Link, router } from '@inertiajs/vue3';
+import { Head, Link, router } from '@inertiajs/vue3';
 import { VisAxis, VisGroupedBar, VisXYContainer } from '@unovis/vue';
 import {
     ChartContainer,
@@ -278,6 +278,7 @@ const hasTrendData = computed(() =>
 </script>
 
 <template>
+    <Head title="Laporan Tiket dan Kendala" />
     <div class="min-w-full space-y-6 bg-background p-4 text-foreground md:p-6">
         <!-- Header -->
         <div

@@ -107,7 +107,7 @@ const year = new Date().getFullYear();
 </script>
 
 <template>
-    <Head title="E-Ticketing">
+    <Head title="Welcome">
         <link rel="preconnect" href="https://rsms.me/" />
         <link rel="stylesheet" href="https://rsms.me/inter/inter.css" />
     </Head>

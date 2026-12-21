@@ -133,7 +133,7 @@ const menuGroups = computed<MenuGroup[]>(() => [
         label: 'Layanan',
         items: [
             {
-                title: 'Ticket',
+                title: 'Tiket',
                 href: '/tickets',
                 icon: Ticket,
             },

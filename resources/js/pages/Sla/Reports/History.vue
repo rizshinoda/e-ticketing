@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { reactive } from 'vue';
-import { router } from '@inertiajs/vue3';
+import { Head, router } from '@inertiajs/vue3';
 
 type ReportScope = 'global' | 'site' | 'instansi';
 
@@ -336,6 +336,8 @@ function secondaryLabel(report: SlaReport): string {
 </script>
 
 <template>
+    <Head title="Riwayat Laporan SLA" />
+
     <div class="space-y-6 p-4 text-foreground md:p-6">
         <!-- Header -->
         <div>

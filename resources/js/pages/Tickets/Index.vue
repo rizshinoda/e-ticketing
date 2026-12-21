@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Link, router } from '@inertiajs/vue3';
+import { Head, Link, router } from '@inertiajs/vue3';
 import { ref, onMounted, onUnmounted } from 'vue';
 import {
     Eye,
@@ -377,6 +377,7 @@ const formatDate = (date: string) => {
 };
 </script>
 <template>
+    <Head title="Tiket" />
     <div class="min-h-screen bg-background px-4 py-6 sm:px-6 lg:px-8">
         <div class="w-full">
             <!-- =====================================================

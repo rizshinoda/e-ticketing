@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive } from 'vue';
-import { router, usePage } from '@inertiajs/vue3';
+import { Head, router, usePage } from '@inertiajs/vue3';
 import {
     confirmAction,
     showSuccessToast,
@@ -520,6 +520,7 @@ function formatDateTime(value: string): string {
 </script>
 
 <template>
+    <Head title="Laporan SLA Bulanan" />
     <div class="space-y-6 p-4 text-foreground md:p-6">
         <!-- Header -->
         <div>
