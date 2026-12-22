@@ -388,14 +388,6 @@ const formatDate = (date: string) => {
                 class="mb-8 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between"
             >
                 <div>
-                    <div
-                        class="mb-2 flex items-center gap-2 text-sm text-muted-foreground"
-                    >
-                        <span>Platform</span>
-                        <span>/</span>
-                        <span class="text-foreground"> Tickets </span>
-                    </div>
-
                     <h1 class="text-3xl font-bold tracking-tight">Tickets</h1>
 
                     <p class="mt-2 text-sm text-muted-foreground">
